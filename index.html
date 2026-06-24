@@ -1,0 +1,1208 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
+<title>Pigeon Panic — Cats Lie</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Press+Start+2P&display=swap" rel="stylesheet">
+<style>
+  html, body {
+    margin: 0; padding: 0; width: 100%; height: 100%;
+    background: #0a0a0c;
+    overflow: hidden;
+    font-family: 'Press Start 2P', monospace;
+    user-select: none; -webkit-user-select: none;
+    touch-action: none;
+  }
+  #wrap {
+    width: 100vw; height: 100vh;
+    display: flex; align-items: center; justify-content: center;
+    background: #0a0a0c;
+  }
+  #game {
+    image-rendering: pixelated;
+    image-rendering: -moz-crisp-edges;
+    image-rendering: crisp-edges;
+    display: block;
+    background: #6EC6E8;
+    box-shadow: 0 0 0 2px #000, 0 10px 40px rgba(0,0,0,0.6);
+    cursor: pointer;
+  }
+  #fsBtn {
+    position: fixed; top: 10px; right: 10px;
+    z-index: 5; font-family: 'Press Start 2P', monospace;
+    font-size: 9px; color: #fff; background: rgba(0,0,0,0.45);
+    border: 2px solid #fff; padding: 6px 8px; cursor: pointer;
+    opacity: 0.6;
+  }
+  #fsBtn:hover { opacity: 1; }
+  #stage { position: relative; display: inline-block; line-height: 0; font-size: 0; }
+  #game { display: block; }
+  #controls {
+    position: absolute; left: 0; right: 0; bottom: 0; top: 87.96%;
+    display: flex; pointer-events: none;
+  }
+  .ctrlBtn {
+    flex: 1; pointer-events: auto;
+    display: flex; flex-direction: column; align-items: center; justify-content: center;
+    gap: clamp(1px, 0.4vh, 4px);
+    background: linear-gradient(#262a42, #181a2c);
+    border: 2px solid #4a5180;
+    border-top-color: #757fc2;
+    color: #fff; font-family: 'Press Start 2P', monospace;
+    cursor: pointer; -webkit-tap-highlight-color: transparent;
+    touch-action: none; padding: 0; margin: 0;
+  }
+  .ctrlBtn:not(:first-child) { border-left: none; }
+  .ctrlBtn:active, .ctrlBtn.isPressed {
+    background: linear-gradient(#3c4368, #21243c);
+    transform: translateY(1px);
+  }
+  .ctrlIcon { font-size: clamp(10px, 2.6vh, 22px); line-height: 1; }
+  .ctrlLabel { font-size: clamp(6px, 1.6vh, 12px); letter-spacing: 1px; }
+  .ctrlKey { font-size: clamp(5px, 1.1vh, 8px); color: #a6addc; }
+  #btnRestart { background: linear-gradient(#3a2230, #241420); }
+  #btnRestart .ctrlKey { color: #e8a0c4; }
+  #rotateHint {
+    position: fixed; top: 0; left: 0; right: 0; z-index: 6;
+    display: none; justify-content: center; align-items: center; gap: 8px;
+    padding: 8px; background: rgba(20,10,10,0.75); color: #fff;
+    font-family: 'Press Start 2P', monospace; font-size: 9px; text-align: center;
+    pointer-events: none;
+  }
+  @media (orientation: portrait) {
+    #rotateHint { display: flex; }
+  }
+</style>
+</head>
+<body>
+<div id="rotateHint">🔄 ROTATE FOR FULL-SIZE PLAY</div>
+<div id="wrap">
+  <div id="stage">
+    <canvas id="game"></canvas>
+    <div id="controls">
+      <button id="btnJump" class="ctrlBtn" type="button" aria-label="Jump">
+        <span class="ctrlIcon">⬆</span><span class="ctrlLabel">JUMP</span><span class="ctrlKey">SPACE / ↑</span>
+      </button>
+      <button id="btnDuck" class="ctrlBtn" type="button" aria-label="Duck">
+        <span class="ctrlIcon">⬇</span><span class="ctrlLabel">DUCK</span><span class="ctrlKey">↓ (hold)</span>
+      </button>
+      <button id="btnRestart" class="ctrlBtn" type="button" aria-label="Restart">
+        <span class="ctrlIcon">⟲</span><span class="ctrlLabel">RESTART</span><span class="ctrlKey">SPACE</span>
+      </button>
+    </div>
+  </div>
+</div>
+<button id="fsBtn" title="Toggle fullscreen">⛶ FULLSCREEN</button>
+
+<script>
+(function(){
+"use strict";
+
+/* =========================================================
+   CANVAS / SCALING SETUP
+   ========================================================= */
+const CW = 384, CH = 216; // internal pixel-art resolution (16:9)
+const cv = document.getElementById('game');
+const ctx = cv.getContext('2d');
+cv.width = CW; cv.height = CH;
+ctx.imageSmoothingEnabled = false;
+
+function resize(){
+  const ww = window.innerWidth, wh = window.innerHeight;
+  const scale = Math.max(1, Math.floor(Math.min(ww / CW, wh / CH) * 100) / 100);
+  const dispW = Math.round(CW * scale);
+  const dispH = Math.round(CH * scale);
+  cv.style.width = dispW + 'px';
+  cv.style.height = dispH + 'px';
+}
+window.addEventListener('resize', resize);
+resize();
+
+document.getElementById('fsBtn').addEventListener('click', () => {
+  if (!document.fullscreenElement) {
+    (document.getElementById('wrap').requestFullscreen || function(){})();
+  } else {
+    document.exitFullscreen();
+  }
+});
+document.addEventListener('fullscreenchange', () => setTimeout(resize, 50));
+
+/* =========================================================
+   SAFE STORAGE (falls back to in-memory if blocked/sandboxed)
+   ========================================================= */
+const storage = (function(){
+  let memory = { bestSteps: 0, catKills: 0 };
+  let canUseLocal = true;
+  try {
+    localStorage.setItem('__pr_test__', '1');
+    localStorage.removeItem('__pr_test__');
+  } catch (e) { canUseLocal = false; }
+  return {
+    get(key, def) {
+      if (canUseLocal) {
+        try {
+          const v = localStorage.getItem('pigeonPanic_' + key);
+          if (v !== null) return JSON.parse(v);
+        } catch (e) { /* fall through to memory */ }
+      }
+      return (memory[key] !== undefined) ? memory[key] : def;
+    },
+    set(key, val) {
+      memory[key] = val;
+      if (canUseLocal) {
+        try { localStorage.setItem('pigeonPanic_' + key, JSON.stringify(val)); }
+        catch (e) { /* ignore, memory already updated */ }
+      }
+    }
+  };
+})();
+
+/* =========================================================
+   UTILITIES
+   ========================================================= */
+function rand(a, b){ return a + Math.random() * (b - a); }
+function randInt(a, b){ return Math.floor(rand(a, b + 1)); }
+function clamp(v, a, b){ return Math.max(a, Math.min(b, v)); }
+function overlap(a, b){
+  return a.x < b.x + b.w && a.x + a.w > b.x && a.y < b.y + b.h && a.y + a.h > b.y;
+}
+function fr(x, y, w, h, color){
+  ctx.fillStyle = color;
+  ctx.fillRect(Math.round(x), Math.round(y), Math.round(w), Math.round(h));
+}
+function pick(arr){ return arr[randInt(0, arr.length - 1)]; }
+
+/* =========================================================
+   WORLD CONSTANTS
+   ========================================================= */
+const GROUND_Y = 190;     // pigeon feet baseline
+const BAR_TOP = 190;      // bottom HUD bar top
+const BAR_H = 26;
+const SIDEWALK_TOP = 162;
+
+const PIGEON_X = 78;
+const GRAVITY = 2000;
+const JUMP_V = -560;
+
+const BASE_SPEED = 130;
+const MAX_SPEED = 270;
+const SPEED_RAMP = 0.045;
+const DIST_PER_STEP = 10;
+const CAT_UNLOCK_STEPS = 300;
+
+const PAL = {
+  skyTop: '#3FA9E0', skyMid: '#7DD3EE', skyBot: '#F4E2B0',
+  cloud: '#FFFFFF', cloudShadow: '#D8E8E0',
+  farBldg: '#8FAFD0', farBldgWin: '#7393B8',
+  midBldg: '#3E6B86', midBldgDark: '#2C4F62', midWin: '#FFD86B', midWinOff:'#274054',
+  officeTeal: '#2F8C82', officeTealDark: '#1F6058',
+  officeRose: '#8C5468', officeRoseDark: '#693E4E',
+  officeBlue: '#3E6B9C', officeBlueDark: '#2A4D74',
+  brick: '#A8643C', brickDark: '#7C4628', sign: '#F2DFA0', signDark:'#D4B468',
+  wall: '#8C8268', wallDark: '#6A6248',
+  pave: '#B0A48E', paveLine: '#948564', paveDark: '#9C8E72',
+  puddle: '#5FA0CC', puddleHi: '#BFE6F5',
+  curb: '#D6C9A8',
+  leaf: '#6FAF52', leafDark: '#4E8038', wrapper: '#E89BC4', wrapperDark: '#C2719E', confetti: '#F2D34A',
+  bird1: '#7C8B9A', bird2: '#94A3B0', bird3: '#C8D2D8', birdDark: '#5A6975',
+  wing1: '#5A6B78', wing2: '#7C8B9A',
+  beak: '#F2A93B', beakDark:'#C9821F',
+  shimmerG: '#3F9B5E', shimmerP: '#8E5BA8',
+  eyeW: '#FFFFFF', eyeK: '#16191C',
+  cat1: '#2E2B38', cat2: '#1F1C28', catEar: '#4A3F58', catNose: '#E58FA6', eyeY: '#F2D34A',
+  cone: '#E8731A', coneDark:'#B85510', coneStripe:'#FFFFFF',
+  can: '#C94F4F', canDark:'#8E3434', canLabel:'#F2E6CF',
+  ballC: '#D9E84A', ballDark:'#A8B82E', ballLine:'#FFFFFF',
+  dirt: '#5B4632', dirtDark:'#42321F',
+  ui: '#1A1A1A', uiLight:'#FFFFFF'
+};
+
+/* =========================================================
+   GAME STATE
+   ========================================================= */
+let state = 'ready'; // ready | playing | dying | gameover
+let worldDist = 0;
+let steps = 0;
+let speed = BASE_SPEED;
+let best = storage.get('bestSteps', 0);
+let catKills = storage.get('catKills', 0);
+let spawnTimer = 1.1;
+let shadowCatTimer = rand(6, 11);
+let shadowCat = null;
+let lastDeathType = null;
+let gameOverDelay = 0;
+let shakeTime = 0, shakeMag = 0;
+let idleT = 0;
+let downHeld = false;
+let tabActive = true;
+let lastTs = 0;
+let goMsg = '';
+let smugCat = null; // {x,y} when shown at game over
+let blinkT = 0;
+
+const pigeon = {
+  x: PIGEON_X, feetY: GROUND_Y, vy: 0,
+  ducking: false, onGround: true,
+  rot: 0, dead: false
+};
+
+let obstacles = [];
+let particles = [];
+
+/* =========================================================
+   PROCEDURAL BACKGROUND DATA (generated once)
+   ========================================================= */
+function buildSkyline(tileW, count, minH, maxH, minW, maxW){
+  const arr = []; let x = 0;
+  while (x < tileW){
+    const w = rand(minW, maxW);
+    arr.push({ x, w, h: rand(minH, maxH) });
+    x += w + rand(2, 6);
+  }
+  return { tileW: Math.max(tileW, x), bldgs: arr };
+}
+const FAR = buildSkyline(300, 0, 22, 60, 26, 46);
+const MID_TILE_W = 460;
+// Mid layer: hand-placed set pieces matching the reference scene + filler buildings
+const MID = (function(){
+  const list = [];
+  // Bread Co. brick building w/ rooftop billboard (left side of tile)
+  list.push({ type:'brick', x: 10, w: 88, h: 92, sign:'BREAD CO.' });
+  // graffiti wall segment
+  list.push({ type:'wall', x: 104, w: 70, h: 46, graffiti:'PIGEONS RULE' });
+  // "do not feed cats" sign building
+  list.push({ type:'office', x: 182, w: 60, h: 76, sign:'DO NOT\nFEED\nCATS', tint:'officeTeal', tintDark:'officeTealDark' });
+  // plain office filler
+  list.push({ type:'office', x: 250, w: 50, h: 64, tint:'officeRose', tintDark:'officeRoseDark' });
+  // cats lie mural building
+  list.push({ type:'wall', x: 308, w: 76, h: 50, graffiti:'CATS LIE', mural:true });
+  // plain filler to round out tile
+  list.push({ type:'office', x: 392, w: 50, h: 70, tint:'officeBlue', tintDark:'officeBlueDark' });
+  return list;
+})();
+const CLOUDS = [];
+for (let i = 0; i < 7; i++){
+  CLOUDS.push({ x: rand(0, 520), y: rand(14, 50), s: rand(0.7, 1.3) });
+}
+const CLOUD_TILE_W = 560;
+const PUDDLES = [];
+for (let i = 0; i < 5; i++){
+  PUDDLES.push({ x: rand(0, 320), w: rand(18, 34), h: rand(4, 7) });
+}
+const GROUND_TILE_W = 320;
+const PROPS = [];
+for (let i = 0; i < 6; i++){
+  PROPS.push({ x: rand(0, GROUND_TILE_W), kind: pick(['leaf','leaf','wrapper']) });
+}
+
+/* =========================================================
+   DRAW: BACKGROUND LAYERS
+   ========================================================= */
+let skyGrad = null;
+function drawSky(){
+  if (!skyGrad){
+    skyGrad = ctx.createLinearGradient(0, 0, 0, SIDEWALK_TOP);
+    skyGrad.addColorStop(0, PAL.skyTop);
+    skyGrad.addColorStop(0.55, PAL.skyMid);
+    skyGrad.addColorStop(1, PAL.skyBot);
+  }
+  ctx.fillStyle = skyGrad;
+  ctx.fillRect(0, 0, CW, SIDEWALK_TOP);
+}
+
+function drawCloud(x, y, s){
+  const w = 26 * s, h = 10 * s;
+  fr(x, y + h*0.3, w, h*0.5, PAL.cloud);
+  fr(x + w*0.15, y, w*0.55, h*0.45, PAL.cloud);
+  fr(x + w*0.45, y + h*0.05, w*0.45, h*0.5, PAL.cloud);
+  fr(x, y + h*0.7, w*0.8, h*0.25, PAL.cloudShadow);
+}
+function drawClouds(){
+  const off = (worldDist * 0.05) % CLOUD_TILE_W;
+  for (const c of CLOUDS){
+    let x = c.x - off;
+    while (x < -60) x += CLOUD_TILE_W;
+    while (x > CW + 60) x -= CLOUD_TILE_W;
+    drawCloud(x, c.y, c.s);
+    drawCloud(x - CLOUD_TILE_W, c.y, c.s);
+    drawCloud(x + CLOUD_TILE_W, c.y, c.s);
+  }
+}
+
+function drawFarBuildings(){
+  const off = (worldDist * 0.15) % FAR.tileW;
+  for (let rep = -1; rep <= 1; rep++){
+    const base = -off + rep * FAR.tileW;
+    for (const b of FAR.bldgs){
+      const x = base + b.x;
+      if (x > CW + 10 || x + b.w < -10) continue;
+      const top = SIDEWALK_TOP - b.h;
+      fr(x, top, b.w, b.h, PAL.farBldg);
+      for (let wy = top + 4; wy < SIDEWALK_TOP - 4; wy += 7){
+        for (let wx = x + 3; wx < x + b.w - 3; wx += 6){
+          fr(wx, wy, 2, 3, PAL.farBldgWin);
+        }
+      }
+    }
+  }
+}
+
+function drawWindows(x, y, w, h, cellW, cellH, gap, litColor, offColor){
+  for (let wy = y + gap; wy < y + h - gap; wy += cellH + gap){
+    for (let wx = x + gap; wx < x + w - gap; wx += cellW + gap){
+      const lit = ((Math.floor(wx) * 7 + Math.floor(wy) * 13) % 5) > 1;
+      fr(wx, wy, cellW, cellH, lit ? litColor : offColor);
+    }
+  }
+}
+
+function drawSignText(text, cx, cy, color, scale){
+  // tiny blocky placeholder text rendered with the pixel font for billboard signage
+  ctx.save();
+  ctx.fillStyle = color;
+  ctx.font = (scale||7) + 'px "Press Start 2P", monospace';
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  const lines = text.split('\n');
+  const lh = (scale||7) + 2;
+  lines.forEach((ln, i) => {
+    ctx.fillText(ln, Math.round(cx), Math.round(cy + (i - (lines.length-1)/2) * lh));
+  });
+  ctx.restore();
+}
+
+function drawMidBuilding(b, x){
+  const top = SIDEWALK_TOP - b.h;
+  if (b.type === 'brick'){
+    fr(x, top, b.w, b.h, PAL.brick);
+    for (let by = top + 6; by < SIDEWALK_TOP; by += 6){
+      fr(x, by, b.w, 1, PAL.brickDark);
+    }
+    // rooftop sign
+    fr(x + 6, top - 16, b.w - 12, 16, PAL.sign);
+    fr(x + 6, top - 16, b.w - 12, 2, PAL.signDark);
+    drawSignText(b.sign, x + b.w/2, top - 8, PAL.brickDark, 6);
+    // a couple of small windows
+    drawWindows(x + 6, top + 14, b.w - 12, b.h - 24, 6, 8, 5, PAL.midWin, PAL.midWinOff);
+  } else if (b.type === 'office'){
+    const tint = b.tint ? PAL[b.tint] : PAL.midBldg;
+    const tintDark = b.tintDark ? PAL[b.tintDark] : PAL.midBldgDark;
+    fr(x, top, b.w, b.h, tint);
+    fr(x, top, b.w, 4, tintDark);
+    drawWindows(x + 4, top + 8, b.w - 8, b.h - 14, 6, 7, 4, PAL.midWin, PAL.midWinOff);
+    // little water tower / antenna flourish
+    fr(x + b.w/2 - 1, top - 10, 2, 10, tintDark);
+    fr(x + b.w/2 - 4, top - 14, 8, 6, tintDark);
+    if (b.sign){
+      fr(x + 4, top + b.h - 22, b.w - 8, 16, PAL.sign);
+      drawSignText(b.sign, x + b.w/2, top + b.h - 14, tintDark, 5);
+    }
+  } else if (b.type === 'wall'){
+    fr(x, top, b.w, b.h, PAL.wall);
+    fr(x, top, b.w, 3, PAL.wallDark);
+    fr(x, top + b.h - 3, b.w, 3, PAL.wallDark);
+    if (b.mural){
+      // crude smug cat silhouette mural
+      const mx = x + b.w*0.22, my = top + b.h*0.45;
+      fr(mx, my, 14, 8, PAL.cat2);
+      fr(mx + 10, my - 5, 7, 7, PAL.cat2);
+      fr(mx + 14, my - 8, 3, 3, PAL.cat2);
+      fr(mx - 3, my + 2, 6, 2, PAL.cat2);
+    }
+    if (b.graffiti){
+      drawSignText(b.graffiti, x + b.w/2, top + b.h - 10, '#C95C8A', 6);
+    }
+  }
+}
+
+function drawMidBuildings(){
+  const off = (worldDist * 0.40) % MID_TILE_W;
+  for (let rep = -1; rep <= 1; rep++){
+    const base = -off + rep * MID_TILE_W;
+    for (const b of MID){
+      const x = base + b.x;
+      if (x > CW + 20 || x + b.w < -20) continue;
+      drawMidBuilding(b, x);
+    }
+  }
+  if (shadowCat){
+    drawShadowCat(shadowCat.x, shadowCat.y);
+  }
+}
+
+function drawShadowCat(x, y){
+  ctx.save();
+  ctx.globalAlpha = 0.5;
+  ctx.fillStyle = PAL.cat2;
+  ctx.beginPath(); ctx.ellipse(x + 9, y + 4, 9, 4, 0, 0, Math.PI * 2); ctx.fill();
+  ctx.beginPath(); ctx.arc(x + 2, y, 4, 0, Math.PI * 2); ctx.fill();
+  ctx.beginPath();
+  ctx.moveTo(x - 1, y - 2); ctx.lineTo(x + 1, y - 7); ctx.lineTo(x + 3, y - 2); ctx.closePath(); ctx.fill();
+  ctx.beginPath();
+  ctx.moveTo(x + 2, y - 2); ctx.lineTo(x + 4, y - 7); ctx.lineTo(x + 6, y - 2); ctx.closePath(); ctx.fill();
+  ctx.lineWidth = 2; ctx.lineCap = 'round'; ctx.strokeStyle = PAL.cat2;
+  ctx.beginPath(); ctx.moveTo(x + 17, y + 5); ctx.quadraticCurveTo(x + 24, y + 4, x + 22, y - 4); ctx.stroke();
+  ctx.restore();
+}
+
+function drawProp(x, y, kind){
+  if (kind === 'leaf'){
+    fr(x, y, 4, 3, PAL.leaf);
+    fr(x + 1, y + 1, 2, 1, PAL.leafDark);
+  } else {
+    fr(x, y, 5, 3, PAL.wrapper);
+    fr(x + 1, y, 3, 1, PAL.wrapperDark);
+  }
+}
+
+function drawGround(){
+  // sidewalk slab
+  fr(0, SIDEWALK_TOP, CW, BAR_TOP - SIDEWALK_TOP, PAL.pave);
+  fr(0, SIDEWALK_TOP, CW, 2, PAL.curb);
+  const off = worldDist % GROUND_TILE_W;
+  // tile grout lines
+  for (let i = -1; i <= Math.ceil(CW / 40) + 1; i++){
+    const x = i * 40 - off % 40;
+    fr(x, SIDEWALK_TOP + 3, 1, BAR_TOP - SIDEWALK_TOP - 3, PAL.paveLine);
+  }
+  fr(0, BAR_TOP - 4, CW, 4, PAL.paveDark);
+  // scattered litter for color variety
+  for (const p of PROPS){
+    let x = p.x - off;
+    while (x < -8) x += GROUND_TILE_W;
+    while (x > CW) x -= GROUND_TILE_W;
+    drawProp(x, BAR_TOP - 8, p.kind);
+  }
+  // puddles
+  for (const p of PUDDLES){
+    let x = p.x - off;
+    while (x < -p.w) x += GROUND_TILE_W;
+    while (x > CW) x -= GROUND_TILE_W;
+    fr(x, BAR_TOP - p.h - 2, p.w, p.h, PAL.puddle);
+    fr(x + p.w*0.15, BAR_TOP - p.h - 1, p.w*0.4, 1, PAL.puddleHi);
+  }
+}
+
+function drawBottomBar(){
+  // dark backing band behind the real HTML control buttons
+  fr(0, BAR_TOP, CW, BAR_H, '#181a2c');
+  fr(0, BAR_TOP, CW, 2, '#000000');
+}
+
+/* =========================================================
+   PIGEON SPRITE
+   ========================================================= */
+function pigeonHitbox(){
+  if (pigeon.ducking){
+    return { x: pigeon.x - 10, y: GROUND_Y - 9, w: 20, h: 9 };
+  }
+  const top = pigeon.feetY - 20;
+  return { x: pigeon.x - 7, y: top, w: 15, h: 20 };
+}
+
+function drawPigeon(){
+  if (state === 'dying' && lastDeathType === 'cat') return; // replaced by poof/feathers/smug cat
+  const x = pigeon.x;
+  const grounded = pigeon.onGround;
+  let feetY = pigeon.feetY;
+
+  if (state === 'dying' && lastDeathType === 'obstacle'){
+    drawFaceplant(x, feetY);
+    return;
+  }
+
+  ctx.save();
+  ctx.translate(Math.round(x), Math.round(feetY));
+
+  if (pigeon.ducking){
+    // squashed duck pose
+    drawBirdBody(0, -7, 1.25, 0.55, true);
+  } else {
+    const airborne = !grounded;
+    const legPhase = airborne ? 0 : Math.floor((worldDist / 9) % 2);
+    const flap = Math.sin(idleT * 16) > 0 ? 1 : 0;
+    drawBirdBody(0, -20, 1, 1, false, legPhase, flap, airborne);
+  }
+  ctx.restore();
+}
+
+// draws bird centered with feet at local (0,0)
+function drawBirdBody(cx, topY, sx, sy, ducking, legPhase, flap, airborne){
+  ctx.save();
+  ctx.translate(cx, 0);
+  ctx.scale(sx, sy);
+  // legs (draw first, behind body) — skip while ducking
+  if (!ducking){
+    const lOff = legPhase === 0 ? -1 : 1;
+    fr(-4, -7, 2, 7, PAL.beak);
+    fr(2, -7 - lOff, 2, 7 + lOff, PAL.beak);
+    fr(-5, -1, 4, 2, PAL.beakDark);
+    fr(1 - lOff*0, -1 - lOff, 4, 2, PAL.beakDark);
+  }
+  const bodyTop = ducking ? -16 : -20;
+  // tail
+  fr(-12, bodyTop + 6, 6, 6, PAL.bird1);
+  fr(-14, bodyTop + 8, 4, 3, PAL.birdDark);
+  // main body (stacked rects = chunky oval)
+  fr(-9, bodyTop + 2, 18, bodyTop*-1 - 4, PAL.bird2);
+  fr(-9, bodyTop + 1, 14, 2, PAL.bird2);
+  fr(-7, bodyTop, 10, 2, PAL.bird2);
+  fr(-8, -3, 16, 3, PAL.bird3); // belly highlight
+  // wing
+  const wingY = bodyTop + (flap ? 1 : 4);
+  fr(-7, wingY, 12, ducking ? 6 : 9, PAL.wing1);
+  fr(-6, wingY + 1, 9, ducking ? 3 : 5, PAL.wing2);
+  fr(-2, wingY + (ducking?5:8), 6, 2, PAL.wing1);
+  // neck shimmer
+  fr(4, bodyTop + 3, 3, 4, PAL.shimmerG);
+  fr(4, bodyTop + 7, 3, 3, PAL.shimmerP);
+  // head
+  fr(7, bodyTop - 5, 9, 9, PAL.bird1);
+  fr(8, bodyTop - 6, 7, 2, PAL.bird1);
+  // panicked eye
+  fr(11, bodyTop - 4, 4, 4, PAL.eyeW);
+  fr(12, bodyTop - 3, 2, 2, PAL.eyeK);
+  // beak
+  fr(15, bodyTop - 2, 5, 2, PAL.beak);
+  fr(15, bodyTop - 1, 4, 1, PAL.beakDark);
+  // panic sweat
+  if (airborne){
+    fr(9, bodyTop - 9, 1, 2, '#EAF6FB');
+    fr(12, bodyTop - 10, 1, 2, '#EAF6FB');
+  }
+  ctx.restore();
+}
+
+function drawFaceplant(x, feetY){
+  ctx.save();
+  ctx.translate(Math.round(x), Math.round(feetY));
+  const a = (pigeon.rot * Math.PI) / 180;
+  ctx.rotate(a);
+  drawBirdBody(0, -20, 1, 1, false, 0, 0, false);
+  ctx.restore();
+  // dirt smudge under face
+  if (pigeon.rot > 30){
+    fr(x + 6, feetY - 2, 10, 3, PAL.dirt);
+    fr(x + 8, feetY - 1, 5, 2, PAL.dirtDark);
+  }
+}
+
+/* =========================================================
+   CATS (obstacle sprites + smug game-over cat)
+   ========================================================= */
+function catEar(cx, baseY, tipX, tipY, spreadX){
+  ctx.beginPath();
+  ctx.moveTo(cx - spreadX, baseY);
+  ctx.lineTo(tipX, tipY);
+  ctx.lineTo(cx + spreadX, baseY);
+  ctx.closePath();
+  ctx.fill();
+}
+
+function catFace(hx, hy, r, dir){
+  // hx,hy = head center, r = head radius, dir = -1 facing left, 1 facing right
+  ctx.fillStyle = PAL.cat1;
+  ctx.beginPath(); ctx.arc(hx, hy, r, 0, Math.PI * 2); ctx.fill();
+  // ears
+  catEar(hx - r * 0.55 * dir, hy - r * 0.55, hx - r * 0.7 * dir, hy - r * 1.7, r * 0.4);
+  catEar(hx + r * 0.15 * dir, hy - r * 0.7, hx + r * 0.05 * dir, hy - r * 1.85, r * 0.4);
+  ctx.fillStyle = PAL.catEar;
+  catEar(hx - r * 0.55 * dir, hy - r * 0.62, hx - r * 0.68 * dir, hy - r * 1.35, r * 0.22);
+  catEar(hx + r * 0.15 * dir, hy - r * 0.78, hx + r * 0.07 * dir, hy - r * 1.5, r * 0.22);
+  // eye (almond, slit pupil) on the leading side
+  const ex = hx + dir * r * 0.32, ey = hy - r * 0.05;
+  ctx.fillStyle = PAL.eyeY;
+  ctx.beginPath(); ctx.ellipse(ex, ey, r * 0.3, r * 0.22, 0, 0, Math.PI * 2); ctx.fill();
+  ctx.fillStyle = PAL.eyeK;
+  ctx.fillRect(Math.round(ex - 0.6), Math.round(ey - r * 0.18), 1.2, r * 0.36);
+  // nose + muzzle hint
+  ctx.fillStyle = PAL.catNose;
+  ctx.beginPath();
+  ctx.moveTo(hx + dir * r * 0.85, hy + r * 0.1);
+  ctx.lineTo(hx + dir * r * 0.6, hy + r * 0.02);
+  ctx.lineTo(hx + dir * r * 0.6, hy + r * 0.22);
+  ctx.closePath(); ctx.fill();
+}
+
+function catTail(rx, ry, dir, lift){
+  ctx.lineWidth = 2.6; ctx.lineCap = 'round'; ctx.strokeStyle = PAL.cat2;
+  ctx.beginPath();
+  ctx.moveTo(rx, ry);
+  ctx.quadraticCurveTo(rx - dir * 7.5, ry - 1 - lift * 0.35, rx - dir * 5, ry - 5 - lift * 0.45);
+  ctx.stroke();
+}
+
+function drawCatGround(x, topY, w, h, lunge){
+  // crouched cat about to lunge — moving leftward, so it faces left (dir = -1)
+  ctx.save();
+  ctx.translate(Math.round(x), Math.round(topY));
+  const dir = -1;
+  const bx = w * 0.62, by = h * 0.74, br = w * 0.36;
+  // back legs (tucked, ready to spring)
+  ctx.fillStyle = PAL.cat2;
+  ctx.fillRect(bx - br * 0.3, by + br * 0.5, 3, h * 0.22);
+  ctx.fillRect(bx + br * 0.5, by + br * 0.5, 3, h * 0.22);
+  // body
+  ctx.fillStyle = PAL.cat1;
+  ctx.beginPath(); ctx.ellipse(bx, by, br, h * 0.32, 0, 0, Math.PI * 2); ctx.fill();
+  // front legs reaching forward
+  ctx.fillRect(w * 0.18, h * 0.78, 3, h * 0.22);
+  ctx.fillRect(w * 0.30, h * 0.82, 3, h * 0.18);
+  // tail arched behind
+  catTail(w * 0.92, h * 0.58, dir, lunge ? 7 : 3);
+  // head leading the lunge
+  catFace(w * 0.24, h * 0.42, w * 0.26, dir);
+  if (lunge){
+    ctx.fillStyle = '#FFFFFF';
+    ctx.fillRect(-w * 0.05, h * 0.52, 3, 1.4);
+    ctx.fillRect(-w * 0.20, h * 0.58, 3, 1.4);
+  }
+  ctx.restore();
+}
+
+function drawCatSwipe(x, y, w, h){
+  // leaping cat, stretched mid-air, claws forward — facing left
+  ctx.save();
+  ctx.translate(Math.round(x), Math.round(y));
+  const dir = -1;
+  ctx.fillStyle = PAL.cat1;
+  ctx.beginPath();
+  ctx.ellipse(w * 0.6, h * 0.5, w * 0.4, h * 0.24, -0.15, 0, Math.PI * 2);
+  ctx.fill();
+  // splayed legs
+  ctx.fillRect(w * 0.18, h * 0.55, 4, 2);
+  ctx.fillRect(w * 0.30, h * 0.66, 4, 2);
+  ctx.fillRect(w * 0.78, h * 0.30, 4, 2);
+  ctx.fillRect(w * 0.85, h * 0.42, 4, 2);
+  catTail(w * 0.95, h * 0.46, dir, 5);
+  catFace(w * 0.2, h * 0.36, w * 0.26, dir);
+  // claw streaks, ahead of the leading paw
+  ctx.fillStyle = '#F2F2F2';
+  ctx.fillRect(-w * 0.05, h * 0.46, 3, 1.4);
+  ctx.fillRect(-w * 0.20, h * 0.52, 3, 1.4);
+  ctx.restore();
+}
+
+function drawSmugCat(x, y){
+  // sitting cat, content and smug, feather in mouth — local origin at front-paw ground point
+  ctx.save();
+  ctx.translate(Math.round(x), Math.round(y));
+  const dir = -1;
+  ctx.fillStyle = PAL.cat1;
+  // haunches (sitting body, taller than wide)
+  ctx.beginPath(); ctx.ellipse(2, -6, 9, 11, 0, 0, Math.PI * 2); ctx.fill();
+  // front paws
+  ctx.fillRect(-4, -1, 3, 5);
+  ctx.fillRect(4, -1, 3, 5);
+  // tail curling around front paws
+  ctx.lineWidth = 2.2; ctx.lineCap = 'round'; ctx.strokeStyle = PAL.cat2;
+  ctx.beginPath(); ctx.moveTo(9, -4); ctx.quadraticCurveTo(15, -2, 11, 4); ctx.stroke();
+  // head, slightly tilted up (smug)
+  const hx = -2, hy = -16, r = 8;
+  ctx.fillStyle = PAL.cat1;
+  ctx.beginPath(); ctx.arc(hx, hy, r, 0, Math.PI * 2); ctx.fill();
+  catEar(hx - r * 0.5, hy - r * 0.6, hx - r * 0.65, hy - r * 1.7, r * 0.4);
+  catEar(hx + r * 0.5, hy - r * 0.6, hx + r * 0.65, hy - r * 1.7, r * 0.4);
+  ctx.fillStyle = PAL.catEar;
+  catEar(hx - r * 0.5, hy - r * 0.68, hx - r * 0.62, hy - r * 1.35, r * 0.22);
+  catEar(hx + r * 0.5, hy - r * 0.68, hx + r * 0.62, hy - r * 1.35, r * 0.22);
+  // squinted, satisfied eyes (thin curves, not full slits)
+  ctx.strokeStyle = PAL.eyeK; ctx.lineWidth = 1.2; ctx.lineCap = 'round';
+  ctx.beginPath(); ctx.moveTo(hx - r * 0.55, hy - r * 0.05); ctx.quadraticCurveTo(hx - r * 0.3, hy + r * 0.15, hx - r * 0.05, hy - r * 0.05); ctx.stroke();
+  ctx.beginPath(); ctx.moveTo(hx + r * 0.05, hy - r * 0.05); ctx.quadraticCurveTo(hx + r * 0.3, hy + r * 0.15, hx + r * 0.55, hy - r * 0.05); ctx.stroke();
+  // nose
+  ctx.fillStyle = PAL.catNose;
+  ctx.beginPath(); ctx.moveTo(hx - 2, hy + 2); ctx.lineTo(hx + 2, hy + 2); ctx.lineTo(hx, hy + 5); ctx.closePath(); ctx.fill();
+  // feather trophy sticking out of the mouth
+  ctx.save();
+  ctx.translate(hx + 5, hy + 6);
+  ctx.rotate(0.5);
+  fr(0, -1, 8, 2, '#ECECEC');
+  fr(5, -2, 3, 2, '#CFCFCF');
+  ctx.restore();
+  ctx.restore();
+}
+
+/* =========================================================
+   OBSTACLES
+   ========================================================= */
+function spawnObstacle(){
+  const pool = ['cone', 'cone', 'can', 'ball'];
+  if (steps >= CAT_UNLOCK_STEPS){
+    pool.push('catPounce', 'catSwipe');
+    if (steps >= CAT_UNLOCK_STEPS * 2) pool.push('catPounce', 'catSwipe', 'catSwipe');
+  }
+  const kind = pick(pool);
+  const o = { kind, x: CW + 30 };
+  if (kind === 'cone'){
+    o.w = 10; o.h = 18; o.y = GROUND_Y - o.h;
+  } else if (kind === 'can'){
+    o.w = 14; o.h = 8; o.y = GROUND_Y - o.h; o.rollT = 0.22; o.spin = 0;
+  } else if (kind === 'ball'){
+    o.w = 12; o.h = 12; o.y = GROUND_Y - 30; o.bob = rand(0, 6.28);
+  } else if (kind === 'catPounce'){
+    o.w = 16; o.h = 18; o.y = GROUND_Y - o.h; o.telegraph = 0.16;
+  } else if (kind === 'catSwipe'){
+    o.w = 18; o.h = 18; o.y = GROUND_Y - 38; o.bob = rand(0, 6.28);
+  }
+  obstacles.push(o);
+}
+
+function nextSpawnGap(){
+  const factor = BASE_SPEED / speed;
+  return Math.max(0.55, rand(0.95, 1.55) * factor);
+}
+
+function updateObstacles(dt){
+  for (const o of obstacles){
+    if (o.kind === 'can' && o.rollT > 0){
+      o.x += 60 * dt;
+      o.rollT -= dt;
+      o.spin += dt * 10;
+    } else if (o.kind === 'catPounce' && o.telegraph > 0){
+      o.telegraph -= dt;
+    } else if (o.kind === 'catPounce'){
+      o.x -= speed * 1.5 * dt;
+    } else {
+      o.x -= speed * dt;
+      if (o.bob !== undefined) o.bob += dt * 8;
+    }
+  }
+  obstacles = obstacles.filter(o => o.x > -40);
+}
+
+function drawObstacles(){
+  for (const o of obstacles){
+    if (o.kind === 'cone') drawCone(o.x, o.y, o.w, o.h);
+    else if (o.kind === 'can') drawCan(o.x, o.y, o.w, o.h, o.spin || 0);
+    else if (o.kind === 'ball') drawBall(o.x, o.y + Math.sin(o.bob)*1.5, o.w);
+    else if (o.kind === 'catPounce') drawCatGround(o.x, o.y, o.w, o.h, o.telegraph <= 0);
+    else if (o.kind === 'catSwipe') drawCatSwipe(o.x, o.y + Math.sin(o.bob)*2, o.w, o.h);
+  }
+}
+
+function drawCone(x, y, w, h){
+  ctx.save(); ctx.translate(Math.round(x), Math.round(y));
+  fr(0, h-3, w, 3, PAL.coneDark);
+  fr(w*0.5-1, 0, 2, h-3, PAL.cone);
+  fr(-1, h*0.6, w+2, 3, PAL.cone);
+  fr(-2, h-3, w+4, 2, PAL.coneStripe);
+  // triangle body via shrinking rects
+  for (let i = 0; i < h-3; i++){
+    const wseg = 1 + (i/(h-3))*(w-1);
+    fr(w/2 - wseg/2, i, wseg, 1, (i%4<2)? PAL.cone : PAL.coneStripe);
+  }
+  ctx.restore();
+}
+
+function drawCan(x, y, w, h, spin){
+  ctx.save(); ctx.translate(Math.round(x), Math.round(y));
+  fr(0, 0, w, h, PAL.can);
+  fr(0, 0, w, 2, PAL.canDark);
+  fr(0, h-2, w, 2, PAL.canDark);
+  const stripeX = (Math.sin(spin) * 3);
+  fr(w*0.3 + stripeX, 1, 3, h-2, PAL.canLabel);
+  ctx.restore();
+}
+
+function drawBall(x, y, w){
+  ctx.save(); ctx.translate(Math.round(x), Math.round(y));
+  fr(0, 0, w, w, PAL.ballC);
+  fr(1, 1, w-2, 2, PAL.ballDark);
+  fr(2, w*0.4, w-4, 1, PAL.ballLine);
+  fr(2, w*0.65, w-4, 1, PAL.ballLine);
+  ctx.restore();
+}
+
+function obstacleHitbox(o){
+  return { x: o.x, y: o.y, w: o.w, h: o.h };
+}
+
+/* =========================================================
+   PARTICLES (feathers + poof + dust)
+   ========================================================= */
+function spawnFeathers(x, y){
+  for (let i = 0; i < 10; i++){
+    particles.push({
+      type: 'feather', x, y,
+      vx: rand(-50, 70), vy: rand(-90, -20),
+      rot: rand(0, 6.28), vrot: rand(-6, 6),
+      life: rand(0.6, 1.1), age: 0
+    });
+  }
+}
+function spawnPoof(x, y){
+  particles.push({ type: 'poof', x, y, life: 0.4, age: 0 });
+}
+function spawnDust(x, y){
+  for (let i = 0; i < 6; i++){
+    particles.push({
+      type: 'dust', x, y,
+      vx: rand(-30, 30), vy: rand(-20, -2),
+      life: rand(0.3, 0.6), age: 0
+    });
+  }
+}
+function updateParticles(dt){
+  for (const p of particles){
+    p.age += dt;
+    if (p.type === 'feather'){
+      p.vy += 60 * dt;
+      p.x += p.vx * dt; p.y += p.vy * dt;
+      p.rot += p.vrot * dt;
+    } else if (p.type === 'dust'){
+      p.x += p.vx * dt; p.y += p.vy * dt;
+    }
+  }
+  particles = particles.filter(p => p.age < p.life);
+}
+function drawParticles(){
+  for (const p of particles){
+    const t = p.age / p.life;
+    if (p.type === 'feather'){
+      ctx.save();
+      ctx.globalAlpha = clamp(1 - t, 0, 1);
+      ctx.translate(Math.round(p.x), Math.round(p.y));
+      ctx.rotate(p.rot);
+      fr(-3, -1, 6, 2, '#E9E9E9');
+      fr(-1, -2, 2, 4, '#CFCFCF');
+      ctx.restore();
+      ctx.globalAlpha = 1;
+    } else if (p.type === 'poof'){
+      ctx.save();
+      ctx.globalAlpha = clamp(1 - t, 0, 1);
+      const r = 4 + t * 14;
+      ctx.fillStyle = '#E7E7EA';
+      ctx.beginPath(); ctx.arc(p.x - r*0.4, p.y, r*0.6, 0, 6.3); ctx.fill();
+      ctx.beginPath(); ctx.arc(p.x + r*0.3, p.y - r*0.2, r*0.7, 0, 6.3); ctx.fill();
+      ctx.beginPath(); ctx.arc(p.x, p.y + r*0.2, r*0.6, 0, 6.3); ctx.fill();
+      ctx.restore();
+      ctx.globalAlpha = 1;
+    } else if (p.type === 'dust'){
+      ctx.save();
+      ctx.globalAlpha = clamp(1 - t, 0, 1) * 0.6;
+      fr(p.x - 1, p.y - 1, 3, 3, '#C9C2B8');
+      ctx.restore();
+      ctx.globalAlpha = 1;
+    }
+  }
+}
+
+/* =========================================================
+   PHYSICS / GAMEPLAY
+   ========================================================= */
+function jump(){
+  if (pigeon.onGround){
+    pigeon.vy = JUMP_V;
+    pigeon.onGround = false;
+    pigeon.ducking = false;
+  }
+}
+
+function updatePigeon(dt){
+  if (!pigeon.onGround){
+    pigeon.vy += GRAVITY * dt;
+    pigeon.feetY += pigeon.vy * dt;
+    if (pigeon.feetY >= GROUND_Y){
+      pigeon.feetY = GROUND_Y;
+      pigeon.vy = 0;
+      pigeon.onGround = true;
+    }
+  }
+  pigeon.ducking = downHeld && pigeon.onGround;
+}
+
+function maybeSpawnShadowCat(dt){
+  if (shadowCat){
+    shadowCat.x -= speed * 0.35 * dt;
+    if (shadowCat.x < -30) shadowCat = null;
+    return;
+  }
+  shadowCatTimer -= dt;
+  if (shadowCatTimer <= 0){
+    shadowCatTimer = rand(7, 14);
+    if (steps > 80 && Math.random() < 0.5){
+      shadowCat = { x: CW + 30, y: rand(70, 110) };
+    }
+  }
+}
+
+function checkCollisions(){
+  const box = pigeonHitbox();
+  for (const o of obstacles){
+    if (o.kind === 'catPounce' && o.telegraph > 0) continue; // not yet active
+    if (overlap(box, obstacleHitbox(o))){
+      triggerDeath(o.kind);
+      return;
+    }
+  }
+}
+
+const CAT_DEATH_LINES = [
+  "You became cat food after {n} steps.\nTry harder.",
+  "Mr. Whiskers says thanks\nfor the snack.",
+  "Claws: 1.  Pigeon: 0.",
+  "Nine lives, zero mercy.",
+  "That cat trained\nfor this moment.",
+  "Pigeons: 0.  Cats: still undefeated."
+];
+const OBSTACLE_DEATH_LINES = [
+  "Faceplant after {n} steps.\nThe pavement wins again.",
+  "Tripped like a rookie pigeon.",
+  "That cone saw you\ncoming from a mile away.",
+  "Gravity: 1.  Pigeon: 0.",
+  "Wet cement, dry pride.",
+  "Skill issue, feathered friend."
+];
+
+function triggerDeath(kind){
+  if (state !== 'playing') return;
+  state = 'dying';
+  pigeon.dead = true;
+  const isCat = (kind === 'catPounce' || kind === 'catSwipe');
+  lastDeathType = isCat ? 'cat' : 'obstacle';
+  shakeTime = 0.32; shakeMag = isCat ? 11 : 6;
+
+  if (isCat){
+    spawnFeathers(pigeon.x, pigeon.feetY - 12);
+    spawnPoof(pigeon.x, pigeon.feetY - 12);
+    smugCat = { x: pigeon.x - 2, y: pigeon.feetY - 4 };
+    catKills++; storage.set('catKills', catKills);
+  } else {
+    pigeon.rot = 0;
+    spawnDust(pigeon.x + 8, pigeon.feetY - 2);
+  }
+
+  if (steps > best){ best = steps; storage.set('bestSteps', best); }
+
+  goMsg = (isCat ? pick(CAT_DEATH_LINES) : pick(OBSTACLE_DEATH_LINES)).replace('{n}', steps);
+  gameOverDelay = isCat ? 0.95 : 0.75;
+}
+
+function restart(){
+  state = 'ready';
+  worldDist = 0; steps = 0; speed = BASE_SPEED;
+  spawnTimer = 1.1; obstacles = []; particles = [];
+  shadowCat = null; smugCat = null;
+  pigeon.feetY = GROUND_Y; pigeon.vy = 0; pigeon.onGround = true;
+  pigeon.ducking = false; pigeon.dead = false; pigeon.rot = 0;
+  downHeld = false;
+}
+
+/* =========================================================
+   INPUT
+   ========================================================= */
+function doJumpAction(){
+  if (state === 'gameover') return;
+  if (state === 'ready'){ state = 'playing'; jump(); return; }
+  if (state === 'playing'){ jump(); }
+}
+
+window.addEventListener('keydown', (e) => {
+  if (e.code === 'Space' || e.code === 'ArrowUp'){
+    e.preventDefault();
+    if (e.repeat && e.code === 'ArrowUp') return;
+    if (state === 'gameover'){
+      if (e.code === 'Space') restart();
+      return;
+    }
+    doJumpAction();
+  } else if (e.code === 'ArrowDown'){
+    e.preventDefault();
+    downHeld = true;
+  }
+}, { passive: false });
+
+window.addEventListener('keyup', (e) => {
+  if (e.code === 'ArrowDown') downHeld = false;
+});
+
+// basic touch/pointer support so it also works on mobile/tablet
+let pointerDown = false;
+cv.addEventListener('pointerdown', (e) => {
+  pointerDown = true;
+  const rect = cv.getBoundingClientRect();
+  const relY = (e.clientY - rect.top) / rect.height;
+  if (state === 'gameover'){ restart(); return; }
+  if (state === 'ready'){ state = 'playing'; jump(); return; }
+  if (relY > 0.62){ downHeld = true; }
+  else { jump(); }
+});
+window.addEventListener('pointerup', () => { pointerDown = false; downHeld = false; });
+
+// real on-screen control buttons (Jump / Duck / Restart)
+const btnJump = document.getElementById('btnJump');
+const btnDuck = document.getElementById('btnDuck');
+const btnRestart = document.getElementById('btnRestart');
+
+btnJump.addEventListener('pointerdown', (e) => {
+  e.preventDefault(); e.stopPropagation();
+  btnJump.classList.add('isPressed');
+  doJumpAction();
+});
+btnJump.addEventListener('pointerup', () => btnJump.classList.remove('isPressed'));
+btnJump.addEventListener('pointerleave', () => btnJump.classList.remove('isPressed'));
+
+btnDuck.addEventListener('pointerdown', (e) => {
+  e.preventDefault(); e.stopPropagation();
+  btnDuck.classList.add('isPressed');
+  downHeld = true;
+});
+function releaseDuckBtn(){ downHeld = false; btnDuck.classList.remove('isPressed'); }
+btnDuck.addEventListener('pointerup', releaseDuckBtn);
+btnDuck.addEventListener('pointerleave', releaseDuckBtn);
+btnDuck.addEventListener('pointercancel', releaseDuckBtn);
+
+btnRestart.addEventListener('pointerdown', (e) => {
+  e.preventDefault(); e.stopPropagation();
+  btnRestart.classList.add('isPressed');
+  restart();
+});
+btnRestart.addEventListener('pointerup', () => btnRestart.classList.remove('isPressed'));
+btnRestart.addEventListener('pointerleave', () => btnRestart.classList.remove('isPressed'));
+
+// clicking/tapping anywhere in the game keeps keyboard focus on the page
+// (some embedded/iframe contexts otherwise never receive keydown events)
+document.getElementById('wrap').addEventListener('pointerdown', () => {
+  try { window.focus(); } catch (e) { /* ignore */ }
+});
+
+document.addEventListener('visibilitychange', () => {
+  tabActive = !document.hidden;
+  if (tabActive) lastTs = 0;
+});
+
+/* =========================================================
+   MAIN LOOP
+   ========================================================= */
+function update(dt){
+  idleT += dt;
+  blinkT += dt;
+  updateParticles(dt);
+  if (shakeTime > 0) shakeTime = Math.max(0, shakeTime - dt);
+
+  if (state === 'playing'){
+    worldDist += speed * dt;
+    steps = Math.floor(worldDist / DIST_PER_STEP);
+    speed = clamp(BASE_SPEED + steps * SPEED_RAMP, BASE_SPEED, MAX_SPEED);
+    updatePigeon(dt);
+    spawnTimer -= dt;
+    if (spawnTimer <= 0){ spawnObstacle(); spawnTimer = nextSpawnGap(); }
+    updateObstacles(dt);
+    maybeSpawnShadowCat(dt);
+    checkCollisions();
+  } else if (state === 'dying'){
+    if (lastDeathType === 'obstacle'){
+      pigeon.rot = Math.min(92, pigeon.rot + dt * 200);
+    }
+    gameOverDelay -= dt;
+    if (gameOverDelay <= 0) state = 'gameover';
+  } else if (state === 'ready'){
+    // idle bob handled purely via idleT in draw
+  }
+}
+
+function draw(){
+  ctx.clearRect(0, 0, CW, CH);
+  ctx.save();
+  if (shakeTime > 0){
+    const m = shakeMag * (shakeTime / 0.32);
+    ctx.translate(rand(-m, m), rand(-m, m));
+  }
+
+  drawSky();
+  drawClouds();
+  drawFarBuildings();
+  drawMidBuildings();
+  drawGround();
+  drawObstacles();
+  drawPigeon();
+  if (smugCat && (state === 'dying' || state === 'gameover')){
+    drawSmugCat(smugCat.x, smugCat.y);
+  }
+  drawParticles();
+
+  ctx.restore();
+
+  drawBottomBar();
+  drawHUD();
+
+  if (state === 'ready') drawReadyOverlay();
+  if (state === 'gameover') drawGameOverOverlay();
+}
+
+function drawHUD(){
+  ctx.font = '10px "Press Start 2P", monospace';
+  ctx.fillStyle = PAL.ui;
+  ctx.textBaseline = 'top';
+  ctx.textAlign = 'left';
+  ctx.fillText('STEPS:' + steps, 6, 6);
+  ctx.textAlign = 'right';
+  ctx.fillText('BEST:' + best, CW - 6, 6);
+}
+
+function drawReadyOverlay(){
+  ctx.save();
+  ctx.fillStyle = 'rgba(10,10,14,0.35)';
+  ctx.fillRect(0, 60, CW, 60);
+  ctx.fillStyle = '#FFFFFF';
+  ctx.textAlign = 'center';
+  ctx.font = '11px "Press Start 2P", monospace';
+  ctx.fillText('PIGEON PANIC', CW/2, 78);
+  ctx.font = '7px "Press Start 2P", monospace';
+  if (Math.sin(idleT * 4) > 0){
+    ctx.fillText('PRESS SPACE OR \u2191 TO RUN', CW/2, 98);
+  }
+  ctx.restore();
+}
+
+function drawGameOverOverlay(){
+  ctx.save();
+  ctx.fillStyle = 'rgba(8,8,12,0.62)';
+  ctx.fillRect(0, 0, CW, BAR_TOP);
+
+  ctx.textAlign = 'center';
+  ctx.fillStyle = '#FF6B6B';
+  ctx.font = '8px "Press Start 2P", monospace';
+  ctx.fillText('GAME OVER', CW/2, 26);
+
+  ctx.fillStyle = '#FFFFFF';
+  ctx.font = '7px "Press Start 2P", monospace';
+  const lines = goMsg.split('\n');
+  lines.forEach((ln, i) => {
+    ctx.fillText(ln, CW/2, 44 + i * 11);
+  });
+
+  const statY = 44 + lines.length * 11 + 14;
+  ctx.font = '6px "Press Start 2P", monospace';
+  ctx.fillStyle = '#CFE9F2';
+  ctx.fillText('STEPS: ' + steps + '   BEST: ' + best, CW/2, statY);
+  ctx.fillStyle = '#F2D34A';
+  ctx.fillText('MR. WHISKERS HAS DEFEATED YOU ' + catKills + ' TIME' + (catKills === 1 ? '' : 'S'), CW/2, statY + 13);
+
+  if (Math.sin(idleT * 4) > 0){
+    ctx.fillStyle = '#FFFFFF';
+    ctx.font = '7px "Press Start 2P", monospace';
+    ctx.fillText('PRESS SPACE TO RESTART', CW/2, statY + 30);
+  }
+  ctx.restore();
+}
+
+function loop(ts){
+  if (!lastTs) lastTs = ts;
+  let dt = (ts - lastTs) / 1000;
+  lastTs = ts;
+  if (dt > 0.05) dt = 0.05;
+  if (tabActive) update(dt);
+  draw();
+  requestAnimationFrame(loop);
+}
+requestAnimationFrame(loop);
+
+})();
+</script>
+</body>
+</html>
